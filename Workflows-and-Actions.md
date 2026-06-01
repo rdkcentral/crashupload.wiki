@@ -1,403 +1,76 @@
 # Workflows & Actions
 
-The crashupload project uses GitHub Actions for comprehensive CI/CD automation, ensuring code quality, test coverage, and license compliance. This page documents all automated workflows, their triggers, and purposes.
+Crashupload uses GitHub Actions for build, test, CLA, and FossID checks.
 
-## Table of Contents
+## Active workflows in this repo
 
-- [Overview](#overview)
-- [CI/CD Pipeline Architecture](#cicd-pipeline-architecture)
-- [Workflow Details](#workflow-details)
-- [Testing Strategy](#testing-strategy)
-- [Quality Gates](#quality-gates)
-- [Deployment Process](#deployment-process)
-- [Troubleshooting Workflows](#troubleshooting-workflows)
+1. `.github/workflows/native_full_build.yml`
+2. `.github/workflows/L1-Test.yml`
+3. `.github/workflows/L2-Test.yml`
+4. `.github/workflows/cla.yml`
+5. `.github/workflows/fossid_integration_stateless_diffscan_target_repo.yml`
 
-## Overview
+## Trigger summary
 
-### Automated Workflows
+- `native_full_build.yml`
+  - trigger: `pull_request` to `develop`/`main`
+  - path filters for C/C++ and autotools files
+- `L1-Test.yml`
+  - trigger: `pull_request` to `develop`/`main`
+- `L2-Test.yml`
+  - trigger: `pull_request` to `develop`/`main`
+- `cla.yml`
+  - triggers: `pull_request_target` events and issue comments
+- `fossid_integration_stateless_diffscan_target_repo.yml`
+  - trigger: `pull_request` opened/synchronize/reopened
+  - skipped for fork PRs
 
-The project implements **5 primary workflows** that automatically execute on pull requests and commits:
+## Build and test execution model
 
-| Workflow | Trigger | Purpose | Duration |
-|----------|---------|---------|----------|
-| **Native Full Build** | PR to develop/main (code changes) | Validate compilation | ~5 min |
-| **L1 Unit Tests** | All PRs | Execute unit test suite | ~8 min |
-| **L2 Functional Tests** | All PRs | Run functional/integration tests | ~12 min |
-| **CLA Assistant** | PR opened, comments | Verify contributor agreement | <1 min |
-| **Fossid Scan** | All PRs | License compliance scanning | ~10 min |
+### Native build
 
-### Workflow Status Badges
-
-Add these to your README to show workflow status:
-
-```markdown
-![Build Status](https://github.com/rdkcentral/crashupload/actions/workflows/native_full_build.yml/badge.svg)
-![L1 Tests](https://github.com/rdkcentral/crashupload/actions/workflows/L1-Test.yml/badge.svg)
-![L2 Tests](https://github.com/rdkcentral/crashupload/actions/workflows/L2-Test.yml/badge.svg)
-```
-
-## CI/CD Pipeline Architecture
-
-### Pull Request Pipeline
-
-```
-┌──────────────────────────────────────────────────────────┐
-│           Developer Creates Pull Request                  │
-└─────────────────────┬────────────────────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────────────────────┐
-│              GitHub Actions Triggered                     │
-│         (5 workflows run in parallel)                     │
-└──┬──────────┬──────────┬──────────┬──────────┬──────────┘
-   │          │          │          │          │
-   │          │          │          │          │
-   ▼          ▼          ▼          ▼          ▼
-┌─────┐  ┌─────┐  ┌─────┐  ┌─────┐  ┌─────────┐
-│Build│  │ L1  │  │ L2  │  │ CLA │  │ Fossid  │
-│     │  │Test │  │Test │  │     │  │  Scan   │
-└──┬──┘  └──┬──┘  └──┬──┘  └──┬──┘  └────┬────┘
-   │        │        │        │          │
-   │        │        │        │          │
-   └────────┴────────┴────────┴──────────┘
-                     │
-                     ▼
-          ┌──────────────────┐
-          │  All Checks Pass? │
-          └────────┬───────────┘
-                   │
-         ┌─────────┴─────────┐
-         │                   │
-       PASS                FAIL
-         │                   │
-         ▼                   ▼
-   ┌──────────┐      ┌─────────────┐
-   │  Ready   │      │  Fix Issues │
-   │   for    │      │  & Re-push  │
-   │  Merge   │      └─────────────┘
-   └──────────┘
-         │
-         ▼
-   ┌──────────────────────┐
-   │  Maintainer Reviews  │
-   └──────────┬───────────┘
-              │
-              ▼
-   ┌──────────────────────┐
-   │   Merge to develop   │
-   └──────────────────────┘
-```
-
-### Container-Based Testing
-
-All build and test workflows use a consistent container environment:
-
-```
-┌─────────────────────────────────────────────────────────┐
-│         GitHub Runners (ubuntu-latest)                   │
-└────────────────────────┬────────────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────────────┐
-│  ghcr.io/rdkcentral/docker-device-mgt-service-test/     │
-│              native-platform:latest                      │
-├─────────────────────────────────────────────────────────┤
-│  Pre-installed Dependencies:                             │
-│  • GCC/G++ toolchain                                     │
-│  • Autotools (autoconf, automake, libtool)              │
-│  • libcurl-dev, libssl-dev                              │
-│  • GTest/GMock frameworks                                │
-│  • RDK-specific libraries                                │
-│  • Python (for test reporting)                           │
-└─────────────────────────────────────────────────────────┘
-```
-
-## Workflow Details
-
-### 1. Native Full Build
-
-**File**: `.github/workflows/native_full_build.yml`  
-**Purpose**: Validate that the code compiles successfully in a native Linux environment
-
-#### Configuration
-
-```yaml
-name: Build Component in Native Environment
-
-on:
-  pull_request:
-    branches: [ develop, main ]
-    paths: 
-      - '**/*.c'
-      - '**/*.cpp'
-      - '**/*.cc'
-      - '**/*.cxx'
-      - '**/*.h'
-      - '**/*.hpp'
-      - '**/Makefile.am'
-      - '**/configure.ac'
-      - '.github/workflows/build-on-pr.yml'
-
-jobs:
-  build-crashupload-on-pr:
-    name: Build crashupload component
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rdkcentral/docker-device-mgt-service-test/native-platform:latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Build crashupload binary
-        run: |
-          chmod +x cov_build.sh
-          ./cov_build.sh
-```
-
-#### Build Script (`cov_build.sh`)
-
-**Purpose**: Execute autotools build process
+- Uses container `ghcr.io/rdkcentral/docker-device-mgt-service-test/native-platform:latest`
+- Runs:
 
 ```bash
-#!/bin/bash
-set -e
-
-echo "=== Building Crashupload ==="
-
-# Navigate to C source code
-cd c_sourcecode
-
-# Generate configure script
-echo "Running autoreconf..."
-autoreconf -i
-
-# Configure with appropriate flags
-echo "Configuring..."
-./configure \
-    --prefix=/usr \
-    CFLAGS="-Wall -Wextra -Werror -O2"
-
-# Build
-echo "Building..."
-make -j$(nproc)
-
-echo "=== Build Complete ==="
-
-# Optionally run static analysis
-if [ "$COV_BUILD" = "1" ]; then
-    echo "Running Coverity scan..."
-    cov-build --dir cov-int make clean all
-fi
+chmod +x cov_build.sh
+./cov_build.sh
 ```
 
-#### Success Criteria
+### L1 workflow
 
-- ✅ Autotools configuration succeeds
-- ✅ Code compiles without errors or warnings
-- ✅ Binary `crashupload` is generated
-- ✅ All modules link successfully
-
-#### Failure Scenarios
-
-| Error | Cause | Resolution |
-|-------|-------|------------|
-| **Syntax errors** | Invalid C code | Fix compilation errors |
-| **Missing headers** | Include path issues | Update `Makefile.am` |
-| **Linker errors** | Undefined references | Add missing libraries |
-| **Warnings** | Code quality issues | Fix warnings (treated as errors) |
-
----
-
-### 2. L1 Unit Tests
-
-**File**: `.github/workflows/L1-Test.yml`  
-**Purpose**: Execute comprehensive unit test suite with GTest framework
-
-#### Configuration
-
-```yaml
-name: L1 Unit Tests
-
-on:
-  pull_request:
-    branches: [ develop, main ]
-
-env:
-  AUTOMATICS_UNAME: ${{ secrets.AUTOMATICS_UNAME }}
-  AUTOMATICS_PASSCODE: ${{ secrets.AUTOMATICS_PASSCODE }}
-
-jobs:
-  execute-L1-tests-on-pr:
-    name: Execute L1 test suite
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v2
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pull native-platform docker image
-        run: |
-          docker pull ghcr.io/rdkcentral/docker-device-mgt-service-test/native-platform:latest
-
-      - name: Start native-platform container
-        run: |
-          docker run -d --name native-platform \
-            -v ${{ github.workspace }}:/mnt/L1_CONTAINER_SHARED_VOLUME \
-            ghcr.io/rdkcentral/docker-device-mgt-service-test/native-platform:latest
-
-      - name: Build crashupload and run L1 unit tests
-        run: |
-          docker exec -i native-platform /bin/bash -c \
-            "cd /mnt/L1_CONTAINER_SHARED_VOLUME/ && \
-             chmod +x cov_build.sh run_ut.sh && \
-             sh cov_build.sh && \
-             sh run_ut.sh"
-
-      - name: Copy L1 test results to runner
-        run: |
-          docker cp native-platform:/tmp/Gtest_Report /tmp/Gtest_Report
-          echo "L1 test results:"
-          ls -l /tmp/Gtest_Report
-
-  upload-test-results:
-    name: Upload L1 test results
-    needs: execute-L1-tests-on-pr
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rdkcentral/docker-rdk-ci:latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Upload results
-        if: github.repository_owner == 'rdkcentral'
-        run: |
-          gtest-json-result-push.py \
-            /tmp/Gtest_Report \
-            https://rdkeorchestrationservice.apps.cloud.comcast.net/rdke_orchestration_api/push_unit_test_results \
-            `pwd`
-```
-
-#### Test Script (`run_ut.sh`)
-
-**Purpose**: Execute unit test suite and generate reports
+- Runs in dockerized native-platform container
+- Executes:
 
 ```bash
-#!/bin/bash
-set -e
-
-echo "=== Running Unit Tests ==="
-
-# Build main application first
-cd c_sourcecode
-if [ ! -f crashupload ]; then
-    echo "Building main application..."
-    ./configure
-    make
-fi
-
-# Build unit tests
-cd ../unittest
-echo "Building unit tests..."
-autoreconf -i
-./configure
-make
-
-# Run tests with XML output
-echo "Executing tests..."
-make check
-
-# Generate JSON report
-echo "Generating test report..."
-mkdir -p /tmp/Gtest_Report
-
-# Convert XML to JSON for reporting
-for xml_file in *.xml; do
-    if [ -f "$xml_file" ]; then
-        python3 /usr/local/bin/xml2json.py "$xml_file" > "/tmp/Gtest_Report/${xml_file%.xml}.json"
-    fi
-done
-
-echo "=== Unit Tests Complete ==="
-echo "Results saved to /tmp/Gtest_Report"
+sh cov_build.sh
+sh run_ut.sh
 ```
 
-#### Test Coverage
+- Publishes `/tmp/Gtest_Report` to orchestration endpoint for `rdkcentral` owner
 
-| Module | Test File | Tests | Coverage |
-|--------|-----------|-------|----------|
-| **Network Utils** | `network_utils_gtest.cpp` | 10 | 100% |
-| **File Utils** | `file_utils_gtest.cpp` | 13 | 100% |
-| **System Utils** | `system_utils_gtest.cpp` | 11 | 100% |
-| **Scanner** | `scanner_gtest.cpp` | 11 | 100% |
-| **Archive** | `archive_gtest.cpp` | 11 | 100% |
-| **Rate Limit** | `ratelimit_gtest.cpp` | 13 | 100% |
-| **Total** | 6 test suites | **69** | **100%** |
+### L2 workflow
 
-#### Success Criteria
+- Spins up `mockxconf` and `native-platform` containers
+- Executes:
 
-- ✅ All 69 test cases pass
-- ✅ No memory leaks detected
-- ✅ No failed assertions
-- ✅ Test report generated successfully
-
-#### Sample Test Output
-
-```
-[==========] Running 69 tests from 6 test suites.
-[----------] Global test environment set-up.
-[----------] 10 tests from NetworkUtilsTest
-[ RUN      ] NetworkUtilsTest.GetMACAddress
-[       OK ] NetworkUtilsTest.GetMACAddress (5 ms)
-[ RUN      ] NetworkUtilsTest.GetMACAddressWithCache
-[       OK ] NetworkUtilsTest.GetMACAddressWithCache (1 ms)
-...
-[----------] 10 tests from NetworkUtilsTest (45 ms total)
-
-[----------] 13 tests from FileUtilsTest
-[ RUN      ] FileUtilsTest.CalculateSHA1ValidFile
-[       OK ] FileUtilsTest.CalculateSHA1ValidFile (8 ms)
-...
-[----------] 13 tests from FileUtilsTest (95 ms total)
-
-...
-
-[==========] 69 tests from 6 test suites ran. (1234 ms total)
-[  PASSED  ] 69 tests.
+```bash
+sh cov_build.sh --l2-test
+sh run_l2.sh
 ```
 
----
+- Publishes `/tmp/L2_TEST_RESULTS` for `rdkcentral` owner
 
-### 3. L2 Functional Tests
+## Contributor checklist before PR
 
-**File**: `.github/workflows/L2-Test.yml`  
-**Purpose**: Execute end-to-end functional and integration tests
+```bash
+./cov_build.sh
+./run_ut.sh
+./cov_build.sh --l2-test
+./run_l2.sh
+```
 
-#### Configuration
-
-```yaml
-name: L2 Functional Tests
-
-on:
-  pull_request:
-    branches: [ develop, main ]
-
-env:
-  AUTOMATICS_UNAME: ${{ secrets.AUTOMATICS_UNAME }}
-  AUTOMATICS_PASSCODE: ${{ secrets.AUTOMATICS_PASSCODE }}
-
-jobs:
-  execute-L2-tests-on-pr:
-    name: Execute L2 functional test suite
+This mirrors the core CI behavior and reduces PR turnaround.
     runs-on: ubuntu-latest
 
     steps:

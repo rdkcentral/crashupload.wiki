@@ -1,403 +1,60 @@
-# Crashupload - Script Method (Legacy)
+# Crashupload - Script Method
 
-The shell script method represents the original implementation of crashupload functionality. While being replaced by the [compiled C code](Crashupload-Compiled-Code) for production use, it remains important for:
-- **Backward compatibility** with older RDK builds
-- **Fallback mechanism** when the compiled binary is unavailable
-- **Understanding the original design** and requirements
+This page documents the legacy shell path, which is still active for some device types.
 
-## Table of Contents
+## Entry point and routing
 
-- [Overview](#overview)
-- [Script Architecture](#script-architecture)
-- [Main Processing Flow](#main-processing-flow)
-- [Core Scripts](#core-scripts)
-- [Processing Details](#processing-details)
-- [Integration Points](#integration-points)
-- [Usage & Configuration](#usage--configuration)
-- [Limitations](#limitations)
+Primary script: `uploadDumps.sh`
 
-## Overview
+- Loads `DEVICE_TYPE` from `/etc/device.properties`
+- Uses `/usr/bin/crashupload` when allowed
+- Falls back to `/lib/rdk/runDumpUpload.sh`
 
-### Design Philosophy
+Current behavior in the script:
 
-The shell script implementation follows a modular approach with separate files for:
-- **Main orchestration** (`uploadDumps.sh`) - Entry point and delegation
-- **Core logic** (`runDumpUpload.sh`) - Main upload processing (1,177 lines)
-- **Utility functions** (`uploadDumpsUtils.sh`) - Shared helper functions
-- **Device-specific logic** (`uploadDumpsUtilsDevice.sh`) - Platform customizations
-- **S3 upload support** (`uploadDumpsToS3.sh`) - AWS S3 integration
+- `mediaclient`: binary-first, fallback to legacy
+- `broadband`: legacy path
+- `extender`: legacy path
+- unknown: legacy path
 
-### Key Characteristics
+## Core legacy worker
 
-| Aspect | Details |
-|--------|---------|
-| **Language** | Busybox sh (POSIX-compatible) |
-| **Total Lines** | ~1,400+ lines across multiple scripts |
-| **Startup Time** | 150-200ms |
-| **Memory Usage** | 8-10MB (including spawned processes) |
-| **Dependencies** | curl, busybox utilities, grep, sed, awk |
-| **Portability** | High (works on any POSIX system) |
+Worker script: `runDumpUpload.sh`
 
-## Script Architecture
+Main responsibilities:
 
-### Component Diagram
+- Load platform and RDK helper scripts (`uploadDumpsUtils.sh`, etc.)
+- Resolve paths for secure/non-secure modes
+- Acquire lock and prevent overlapping runs
+- Find dumps and assemble archive metadata
+- Upload with curl and cleanup
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    uploadDumps.sh                            │
-│                  (Entry Point & Router)                      │
-│  • Detects available implementations                         │
-│  • Routes to C binary or shell script                        │
-│  • Handles fallback logic                                    │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-          ┌──────────┴──────────┐
-          │                     │
-    [C Binary Available?]       │
-          │                     │
-       YES│                  NO │
-          ▼                     ▼
-┌─────────────────┐   ┌─────────────────────────────┐
-│  crashupload    │   │    runDumpUpload.sh         │
-│   (compiled)    │   │   (Legacy Shell Script)     │
-└─────────────────┘   └────────┬────────────────────┘
-                               │
-              ┌────────────────┼────────────────┐
-              │                │                │
-              ▼                ▼                ▼
-    ┌──────────────┐  ┌───────────────┐  ┌──────────────┐
-    │uploadDumps   │  │uploadDumps    │  │uploadDumps   │
-    │Utils.sh      │  │UtilsDevice.sh │  │ToS3.sh       │
-    │(Shared)      │  │(Device-spec)  │  │(S3 upload)   │
-    └──────────────┘  └───────────────┘  └──────────────┘
-              │                │                │
-              └────────────────┴────────────────┘
-                               │
-              ┌────────────────┴────────────────┐
-              │                                  │
-              ▼                                  ▼
-    ┌──────────────────┐            ┌──────────────────┐
-    │  External Tools  │            │  System Files    │
-    │  • curl (TLS)    │            │  • device.props  │
-    │  • tar/gzip      │            │  • include.props │
-    │  • sha1sum       │            │  • RFC interface │
-    └──────────────────┘            └──────────────────┘
-```
+## Arguments
 
-### File Structure
-
-```
-crashupload/
-├── uploadDumps.sh                  # Entry point (122 lines)
-│   └─► Detects crashupload binary or delegates to script
-│
-├── runDumpUpload.sh                # Main logic (1,177 lines)
-│   ├─► Core upload processing
-│   ├─► File scanning & sorting
-│   ├─► Archive creation
-│   ├─► Upload with retry
-│   └─► Cleanup operations
-│
-├── uploadDumpsUtils.sh             # Shared utilities
-│   ├─► getMacAddressOnly()
-│   ├─► getUptime()
-│   ├─► checkNetworkAvailability()
-│   └─► calculateSHA1()
-│
-├── uploadDumpsUtilsDevice.sh       # Device-specific overrides
-│   └─► Platform customizations
-│
-└── uploadDumpsToS3.sh              # S3 upload support
-    └─► AWS S3 integration
-```
-
-## Main Processing Flow
-
-### Entry Point: `uploadDumps.sh`
-
-**Purpose**: Router script that determines which implementation to use
+Observed pattern used by script stack:
 
 ```bash
-#!/bin/busybox sh
-
-# 1. Load device configuration
-if [ -f /etc/device.properties ]; then
-    . /etc/device.properties
-fi
-
-# 2. Determine log paths based on device type
-case "$DEVICE_TYPE" in
-    mediaclient)
-        LOG_DIR="/opt/logs"
-        ;;
-    broadband|extender)
-        LOG_DIR="/rdklogs/logs"
-        ;;
-    *)
-        LOG_DIR="/var/log"
-        ;;
-esac
-
-CORE_LOG="${LOG_DIR}/core_log.txt"
-UPLOAD_BIN="/usr/bin/crashupload"
-UPLOAD_SCRIPT="/lib/rdk/runDumpUpload.sh"
-
-# 3. Try to find and use compiled binary
-find_crashupload() {
-    if [ -f "$UPLOAD_BIN" ]; then
-        echo "$UPLOAD_BIN"
-        return 0
-    fi
-    return 1
-}
-
-# 4. Function to run legacy script
-run_legacy() {
-    if [ -x "$UPLOAD_SCRIPT" ]; then
-        Log "Delegating to legacy uploader: $UPLOAD_SCRIPT $@"
-        "$UPLOAD_SCRIPT" "$@"
-        return $?
-    fi
-    Log "Error: legacy uploader not found"
-    exit 127
-}
-
-# 5. Main execution logic
-run_crashupload() {
-    bin="$(find_crashupload || true)"
-    if [ -n "$bin" ]; then
-        Log "Using crashupload binary: $bin $@"
-        "$bin" "$@" >> $CORE_LOG 2>&1
-        exit_code=$?
-
-        # Fallback to legacy on critical errors
-        case $exit_code in
-            0)
-                Log "Upload completed successfully"
-                return 0
-                ;;
-            1)
-                Log "Critical error, falling back to legacy"
-                run_legacy "$@"
-                ;;
-            *)
-                Log "Upload failed ($exit_code), falling back"
-                run_legacy "$@"
-                ;;
-        esac
-    fi
-    
-    # Binary not found, use legacy
-    Log "Binary not found, using legacy uploader"
-    run_legacy "$@"
-}
-
-# 6. Execute
-run_crashupload "$@"
+uploadDumps.sh <arg1> <dump_type> [secure] [wait_for_lock]
 ```
 
-### Core Logic: `runDumpUpload.sh`
+- `<dump_type>`: `0` for minidump, `1` for coredump
+- `secure` enables `/opt/secure/minidumps` and `/opt/secure/corefiles`
+- `wait_for_lock` enables wait semantics when lock is already held
 
-**Purpose**: Main upload processing engine (1,177 lines)
+## Service integration
 
-#### Initialization Phase
+Repo includes systemd units:
 
-```bash
-#!/bin/busybox sh
+- `coredump-upload.path`
+- `coredump-upload.service`
+- `minidump-on-bootup-upload.service`
+- `minidump-on-bootup-upload.timer`
 
-# 1. Load dependencies
-if [ -f /lib/rdk/t2Shared_api.sh ]; then
-    source /lib/rdk/t2Shared_api.sh
-    IS_T2_ENABLED="true"
-fi
+The service ExecStart paths invoke `uploadDumps.sh`.
 
-if [ -f /etc/device.properties ]; then
-    . /etc/device.properties
-fi
+## When to use this page
 
-if [ -f /etc/include.properties ]; then
-    . /etc/include.properties
-fi
-
-if [ -f /lib/rdk/uploadDumpsUtils.sh ]; then
-    . /lib/rdk/uploadDumpsUtils.sh
-fi
-
-# 2. Setup paths based on device type
-UPLOAD_FLAG=$3  # "secure" for encrypted storage
-
-if [ "$DEVICE_TYPE" = "broadband" ]; then
-    CORE_PATH="/minidumps"
-    LOG_PATH="/rdklogs/logs"
-elif [ "$DEVICE_TYPE" = "extender" ]; then
-    CORE_PATH="/minidumps"
-    CORE_LOG="/var/log/messages"
-else
-    if [ "x$UPLOAD_FLAG" = "xsecure" ]; then
-        CORE_PATH="/opt/secure/corefiles"
-        MINIDUMPS_PATH="/opt/secure/minidumps"
-    else
-        CORE_PATH="/var/lib/systemd/coredump"
-        MINIDUMPS_PATH="/opt/minidumps"
-    fi
-fi
-
-# 3. Setup TLS
-TLS="--tlsv1.2"  # Force TLS 1.2
-
-# 4. Parse arguments
-CRASHTS=$(date +%Y-%m-%d-%H-%M-%S)
-DUMP_FLAG=$2  # 0=minidump, 1=coredump
-if [ "$DUMP_FLAG" == "1" ]; then
-    DUMP_NAME="coredump"
-    LOCK_FILE="/tmp/.coredump_upload.lock"
-else
-    DUMP_NAME="minidump"
-    LOCK_FILE="/tmp/.minidump_upload.lock"
-fi
-```
-
-#### Main Processing Flow
-
-```
-┌──────────────────────┐
-│  Script Start        │
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐
-│ Load Configuration   │  ◄── Source all dependency scripts
-│ & Dependencies       │      Set device-specific paths
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐
-│  Create Lock         │  ◄── /tmp/.minidump_upload.lock
-│  or Exit/Wait        │      /tmp/.coredump_upload.lock
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐     YES
-│  Check if dumps      │────────────► Exit (nothing to do)
-│  exist in path       │
-└──────────┬───────────┘
-           │ NO (files exist)
-           ▼
-┌──────────────────────┐
-│  Get Device Info     │  ◄── MAC address, Model, Partner ID
-│  (MAC, Model, etc)   │      IP address, Uptime
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐
-│  Check Network       │  ◄── Test ping to upload server
-│  Availability        │      Wait for connectivity
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐     YES
-│  Check Telemetry     │────────────► Exit (opt-out active)
-│  Opt-out Status      │
-└──────────┬───────────┘
-           │ NO
-           ▼
-┌──────────────────────┐
-│  Check Privacy Mode  │  ◄── RFC privacy settings
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐
-│  Scan Dump Files     │  ◄── Find all *.dmp or core.* files
-│  (sorted by mtime)   │      Sort by modification time
-└──────────┬───────────┘
-           │
-           ▼
-    ┌──────────────┐
-    │ For Each     │◄──────────┐
-    │ Dump File    │           │
-    └──────┬───────┘           │
-           │                   │
-           ▼                   │
-┌──────────────────────┐      │
-│  Rate Limit Check    │      │  ◄── 10 uploads / 10 minutes
-└──────────┬───────────┘      │      Check /tmp/.upload_ratelimit
-           │ ALLOWED           │
-           ▼                   │
-┌──────────────────────┐      │
-│  Generate Dump Name  │      │  ◄── Format: proc_mac_dat_box_mod_file.dmp
-└──────────┬───────────┘      │
-           │                   │
-           ▼                   │
-┌──────────────────────┐      │
-│  Calculate SHA1      │      │  ◄── sha1sum of dump file
-└──────────┬───────────┘      │
-           │                   │
-           ▼                   │
-┌──────────────────────┐      │
-│  Find Related Logs   │      │  ◄── breakpad-logmapper.conf
-│  (from logmapper)    │      │      Extract log snippets
-└──────────┬───────────┘      │
-           │                   │
-           ▼                   │
-┌──────────────────────┐      │
-│  Create Archive      │      │  ◄── tar.gz with dump + logs
-│  (tar.gz)            │      │      /tmp as working directory
-└──────────┬───────────┘      │
-           │                   │
-           ▼                   │
-┌──────────────────────┐      │
-│  Upload via curl     │      │  ◄── HTTPS POST with TLS 1.2
-│  (with retries)      │      │      mTLS if configured
-└──────────┬───────────┘      │      Max 3-5 retries
-           │                   │
-           ▼                   │
-┌──────────────────────┐      │
-│  Check HTTP Code     │      │
-└──────────┬───────────┘      │
-           │                   │
-     ┌─────┴─────┐            │
-     │           │            │
-   SUCCESS     FAIL           │
-     │           │            │
-     ▼           ▼            │
-┌─────────┐  ┌────────┐      │
-│ Send T2 │  │Log Err │      │
-│ Event   │  │ & Retry│      │
-└────┬────┘  └────────┘      │
-     │                        │
-     ▼                        │
-┌─────────────────────┐      │
-│  Update Rate Limit  │      │  ◄── Record upload timestamp
-│  Counter            │      │
-└──────────┬──────────┘      │
-           │                  │
-           ▼                  │
-┌─────────────────────┐      │
-│  Delete Dump File   │      │  ◄── Remove uploaded file
-│  & Archive          │      │      Cleanup temp files
-└──────────┬──────────┘      │
-           │                  │
-           ▼                  │
-┌─────────────────────┐      │
-│  More Dumps?        │──────┘
-└──────────┬──────────┘
-           │ NO
-           ▼
-┌─────────────────────┐
-│  Cleanup Old Files  │  ◄── Delete files older than 2 days
-│                     │      Delete incomplete uploads
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  Remove Lock        │
-│  & Exit             │
-└─────────────────────┘
-```
-
-## Core Scripts
-
-### 1. `uploadDumps.sh` - Entry Point
+Use this page when diagnosing runtime behavior on broadband/extender devices, or when investigating fallback behavior from binary to script path.
 
 **Lines**: 122  
 **Purpose**: Smart router between compiled and script implementations

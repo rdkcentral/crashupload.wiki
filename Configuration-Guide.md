@@ -1,403 +1,75 @@
 # Configuration Guide
 
-This guide covers all configuration aspects of crashupload, including device properties, environment variables, RFC parameters, and runtime customization options.
+This page summarizes the config points used by crashupload in the current repo.
 
-## Table of Contents
+## Main config sources
 
-- [Configuration Sources](#configuration-sources)- [Device Properties](#device-properties)
-- [Include Properties](#include-properties)
-- [RFC Configuration](#rfc-configuration)
-- [Environment Variables](#environment-variables)
-- [Runtime Overrides](#runtime-overrides)
-- [Platform-Specific Settings](#platform-specific-settings)
+- `/etc/device.properties`
+- `/etc/include.properties`
+- Optional non-prod overrides:
+    - broadband: `/nvram/coredump.properties`
+    - other types: `/opt/coredump.properties`
+- CLI positional args (`dump_type`, `secure`, `wait_for_lock`)
 
-## Configuration Sources
+## Device type impact
 
-Crashupload uses a **hierarchical configuration system** with the following priority (highest to lowest):
+Observed behavior from scripts and C config manager:
 
-```
-1. Command-line arguments          (Highest priority)
-   ↓
-2. Environment variables
-   ↓
-3. Test overrides (/nvram or /opt/coredump.properties)
-   ↓
-4. RFC dynamic configuration
-   ↓
-5. Device properties (/etc/device.properties)
-   ↓
-6. Include properties (/etc/include.properties)
-   ↓
-7. Compiled defaults               (Lowest priority)
-```
+- `mediaclient`
+    - default minidump path: `/opt/minidumps`
+    - default core path: `/var/lib/systemd/coredump`
+    - log path usually under `/opt/logs`
+- `broadband`
+    - script path uses `/minidumps`
+    - log path typically `/rdklogs/logs`
+- `extender`
+    - script path uses `/minidumps`
+    - log output often `/var/log/messages`
 
-### Configuration Resolution Example
+## Secure mode
 
-If `UPLOAD_URL` is defined in multiple places:
+Passing `secure` as arg 3 switches to:
 
-```bash
-# Compiled default
-UPLOAD_URL="https://crash.rdkcentral.com/upload"
+- `/opt/secure/minidumps`
+- `/opt/secure/corefiles`
 
-# /etc/device.properties
-UPLOAD_URL="https://crash.production.com/upload"  # Overrides default
+Applies in both legacy and C paths.
 
-# /opt/coredump.properties (dev build only)
-UPLOAD_URL="https://crash.staging.com/upload"  # Overrides device.properties
+## Lock mode
 
-# Environment variable
-export UPLOAD_URL="https://crash.local.com/upload"  # Overrides all
+Passing `wait_for_lock` as arg 4 enables wait mode instead of immediate exit.
 
-# Result: https://crash.local.com/upload is used
-```
+In C path lock files are:
 
-## Device Properties
+- `/tmp/.uploadMinidumps`
+- `/tmp/.uploadCoredumps`
 
-**File**: `/etc/device.properties`  
-**Purpose**: Primary device configuration, set during device provisioning
+## Service trigger files
 
-### Core Settings
+Repo includes service units and timer/path triggers:
+
+- `coredump-upload.path`
+- `coredump-upload.service`
+- `minidump-on-bootup-upload.service`
+- `minidump-on-bootup-upload.timer`
+
+## Practical invocation patterns
 
 ```bash
-# Device Identification
-DEVICE_TYPE="broadband"           # broadband, video, extender, mediaclient
-BOX_TYPE="cable"                  # cable, satellite, iptv
-MODEL="ARRIS_TG1682G"             # Device model number
-BUILD_TYPE="prod"                 # prod, dev, vbn
+# Minidump flow
+uploadDumps.sh "" 0
 
-# Paths
-CORE_PATH="/minidumps"            # Coredump storage location
-MINIDUMP_PATH="/opt/minidumps"    # Minidump storage location
-LOG_PATH="/rdklogs/logs"          # Log file directory
-PERSISTENT_PATH="/opt"            # Persistent storage root
+# Coredump flow
+uploadDumps.sh "" 1
 
-# Network
-INTERFACE="erouter0"              # Primary network interface
-MULTI_CORE="yes"                  # Multiple cores? yes/no
-COMM_INTERFACE="eth0"             # Communication interface (if different)
+# Secure mode
+uploadDumps.sh "" 0 secure
 
-# Upload Settings
-POTOMAC_SVR=""                    # Legacy upload server URL
-CRASHUPLOAD_URL=""                # Modern upload server URL
+# Wait for lock
+uploadDumps.sh "" 0 secure wait_for_lock
 ```
 
-### Device Type Settings
-
-#### Broadband Devices
-
-```bash
-DEVICE_TYPE="broadband"
-CORE_PATH="/minidumps"
-LOG_PATH="/rdklogs/logs"
-INTERFACE="erouter0"
-MULTI_CORE="yes"  # Most cable modems/gateways
-```
-
-#### Video Devices
-
-```bash
-DEVICE_TYPE="video"
-CORE_PATH="/var/lib/systemd/coredump"
-MINIDUMP_PATH="/opt/minidumps"
-LOG_PATH="/var/log"
-MULTI_CORE="no"
-```
-
-#### Extender Devices
-
-```bash
-DEVICE_TYPE="extender"
-CORE_PATH="/minidumps"
-LOG_PATH="/var/log/messages"  # Syslog
-INTERFACE=""  # Determined dynamically via getWanInterfaceName()
-```
-
-#### Media Client Devices
-
-```bash
-DEVICE_TYPE="mediaclient"
-MINIDUMP_PATH="/opt/minidumps"
-LOG_PATH="/opt/logs"
-MULTI_CORE="no"
-```
-
-## Include Properties
-
-**File**: `/etc/include.properties`  
-**Purpose**: Shared RDK system settings
-
-### Common Settings
-
-```bash
-# RDK Paths
-RDK_PATH="/lib/rdk"               # RDK scripts location
-RAMDISK_PATH="/tmp"               # Temporary file system
-
-# Logging
-ENABLE_RDKLOGGER="true"           # Use RDK Logger framework
-LOG_LEVEL="INFO"                  # DEBUG, INFO, WARN, ERROR
-
-# Network
-DCMFLAG=""                        # DCM flag
-CLOUD_URL=""                      # Cloud service URL
-
-# Features
-ENABLE_TELEMETRY="true"           # T2 telemetry enabled
-```
-
-## RFC Configuration
-
-**Purpose**: Dynamic feature control via RDK Feature Control
-
-### Telemetry Opt-Out
-
-**Path**: `Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.TelemetryOptOut.Enable`  
-**Type**: Boolean  
-**Default**: `false`
-
-```bash
-# Check opt-out status
-tr181Set Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.TelemetryOptOut.Enable
-
-# If true, skip crash uploads
-if [ "$optoutStatus" = "true" ]; then
-    logMessage "Telemetry opt-out enabled, skipping upload"
-    exit 0
-fi
-```
-
-### Privacy Mode
-
-**Path**: `Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.PrivacyMode.Enable`  
-**Type**: Boolean  
-**Default**: `false`
-
-```bash
-# Check privacy mode
-privacyMode=$(tr181Get Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.PrivacyMode.Enable)
-
-if [ "$privacyMode" = "true" ]; then
-    # Skip sensitive data collection
-    INCLUDE_LOGS="false"
-fi
-```
-
-### Upload Server Override
-
-**Path**: `Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.CrashUpload.ServerURL`  
-**Type**: String  
-**Default**: (empty, use device.properties)
-
-```bash
-# Override upload URL via RFC
-uploadURL=$(tr181Get Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.CrashUpload.ServerURL)
-
-if [ -n "$uploadURL" ]; then
-    UPLOAD_URL="$uploadURL"
-fi
-```
-
-### Rate Limit Configuration
-
-**Path**: `Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.CrashUpload.RateLimit`  
-**Type**: Integer  
-**Default**: 10 (uploads per 10 minutes)
-
-```bash
-# RFC-controlled rate limit
-rateLimit=$(tr181Get Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.CrashUpload.RateLimit)
-
-if [ -n "$rateLimit" ]; then
-    MAX_UPLOADS="$rateLimit"
-fi
-```
-
-## Environment Variables
-
-### Upload Configuration
-
-```bash
-# Upload server URL
-export UPLOAD_URL="https://crash.custom.com/upload"
-
-# Upload timeout (seconds)
-export CURL_UPLOAD_TIMEOUT=120
-
-# mTLS certificate paths
-export MTLS_CERT="/etc/ssl/client.crt"
-export MTLS_KEY="/etc/ssl/client.key"
-export MTLS_CA="/etc/ssl/ca.crt"
-```
-
-### Rate Limiting
-
-```bash
-# Maximum uploads per window
-export MAX_UPLOADS=10
-
-# Rate limit window (seconds)
-export RATE_WINDOW=600  # 10 minutes
-
-# Bypass rate limiting (for recovery)
-export NO_RATELIMIT=1
-```
-
-### Privacy & Telemetry
-
-```bash
-# Force telemetry opt-out
-export TELEMETRY_OPTOUT=1
-
-# Enable privacy mode (minimal data)
-export PRIVACY_MODE=1
-
-# Skip log collection
-export SKIP_LOGS=1
-```
-
-### Debugging
-
-```bash
-# Enable debug logging
-export DEBUG=1
-export LOG_LEVEL="DEBUG"
-
-# Verbose curl output
-export CURL_VERBOSE=1
-
-# Keep temporary files (for debugging)
-export KEEP_TEMP_FILES=1
-
-# Force script mode (skip binary)
-export FORCE_SCRIPT=1
-```
-
-### Test Mode
-
-```bash
-# Use test upload server
-export UPLOAD_URL="https://test.crashserver.com/upload"
-
-# Mock network checks
-export SKIP_NETWORK_CHECK=1
-
-# Mock time sync check
-export SKIP_TIME_CHECK=1
-
-# Dry run (don't actually upload)
-export DRY_RUN=1
-```
-
-## Runtime Overrides
-
-### Test Override File
-
-**Location**: 
-- Broadband: `/nvram/coredump.properties`
-- Other: `/opt/coredump.properties`
-
-**Purpose**: Override settings for non-production builds only
-
-**Activation**: Only loaded if `BUILD_TYPE != "prod"`
-
-```bash
-# /opt/coredump.properties (example)
-
-# Override upload server for testing
-DUMP_SERVER_URL="https://staging.crashserver.com/upload"
-
-# Increase file retention for debugging
-MAX_CORE_FILES=20
-
-# Extend upload timeout
-UPLOAD_TIMEOUT=180
-
-# Disable rate limiting for testing
-NO_RATELIMIT=1
-
-# Include additional logs
-EXTRA_LOG_FILES="/var/log/debug.log,/tmp/trace.log"
-```
-
-**Usage**:
-```bash
-if [ "$BUILD_TYPE" != "prod" ]; then
-    if [ -f /opt/coredump.properties ]; then
-        source /opt/coredump.properties
-        logMessage "Loaded test overrides from /opt/coredump.properties"
-    fi
-fi
-```
-
-### Command-Line Arguments
-
-**Usage**: `crashupload|uploadDumps.sh <dump_path> <type> [secure] [wait]`
-
-| Argument | Position | Values | Description |
-|----------|----------|--------|-------------|
-| `dump_path` | 1 | File path | Path to dump file or directory |
-| `type` | 2 | `0` or `1` | 0=minidump, 1=coredump |
-| `secure` | 3 | `secure` | Use secure storage paths |
-| `wait` | 4 | `wait` | Wait for lock instead of exit |
-
-**Examples**:
-```bash
-# Basic minidump upload
-crashupload /opt/minidumps/app.dmp 0
-
-# Coredump upload
-crashupload /var/lib/systemd/coredump/core.123 1
-
-# Secure storage upload
-uploadDumps.sh /opt/secure/minidumps/app.dmp 0 secure
-
-# Wait for lock (don't exit if locked)
-uploadDumps.sh /opt/minidumps/app.dmp 0 "" wait
-```
-
-## Platform-Specific Settings
-
-### Broadband Platform
-
-```bash
-# /etc/device.properties
-DEVICE_TYPE="broadband"
-CORE_PATH="/minidumps"
-LOG_PATH="/rdklogs/logs"
-
-# Multi-core devices
-MULTI_CORE="yes"
-INTERFACE="erouter0"  # or auto-detected
-
-# Broadband-specific
-ARM_INTERFACE=$(get_interface_value)  # From utils
-
-# Override in /nvram/coredump.properties (non-prod)
-DUMP_SERVER_URL="https://broadband.crash.staging.com/upload"
-```
-
-### Video Platform
-
-```bash
-# /etc/device.properties
-DEVICE_TYPE="video"
-CORE_PATH="/var/lib/systemd/coredump"
-MINIDUMP_PATH="/opt/minidumps"
-LOG_PATH="/var/log"
-
-# Systemd coredump integration
-SYSTEMD_COREDUMP="true"
-
-# Video-specific logging
-CORE_LOG="/var/log/core_log.txt"
-
-# TLS enforcement (Yocto-based)
-TLS="--tlsv1.2"
-
-# OCSP stapling
-EnableOCSPStapling="/tmp/.EnableOCSPStapling"
-EnableOCSP="/tmp/.EnableOCSPCA"
-```
+For C binary direct usage, keep the same positional argument contract.
 
 ### Extender Platform
 

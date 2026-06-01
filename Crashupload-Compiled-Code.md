@@ -1,403 +1,61 @@
-# Crashupload - Compiled Code Implementation
+# Crashupload - Compiled Code
 
-The compiled C implementation represents the modern, optimized approach to crash dump management in RDK platforms. This implementation provides significant performance improvements, enhanced security, and better maintainability compared to the legacy shell script approach.
+This page covers the C implementation under `c_sourcecode/`.
 
-## Table of Contents
+## Build
 
-- [Overview](#overview)
-- [Architecture](#architecture)
-- [Main Processing Flow](#main-processing-flow)
-- [Core Modules](#core-modules)
-- [Build System](#build-system)
-- [Performance Metrics](#performance-metrics)
-- [Security Features](#security-features)
-- [Testing](#testing)
+From repo root:
 
-## Overview
-
-### Goals
-
-The C implementation was designed with specific objectives:
-
-1. **Performance**: Reduce startup time and resource consumption
-2. **Security**: Eliminate shell command injection vulnerabilities
-3. **Maintainability**: Modular, testable, well-documented code
-4. **Compatibility**: Support all RDK device types (broadband, video, extender, mediaclient)
-5. **Reliability**: Type-aware retry logic and robust error handling
-
-### Key Statistics
-
-| Metric | C Implementation | Shell Scripts | Improvement |
-|--------|------------------|---------------|-------------|
-| **Startup Time** | 80-100ms | 150-200ms | **50% faster** |
-| **Memory Usage** | 4-6MB | 8-10MB | **40% less** |
-| **Binary Size** | ~45KB | N/A | Minimal footprint |
-| **Decision Points** | 22 | 35 | **37% reduction** |
-| **Lines of Code** | ~1,709 (production) | ~1,200 (distributed) | Consolidated |
-| **Test Coverage** | 69 test cases | Limited | Comprehensive |
-
-## Architecture
-
-### Layered Design
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                    Application Layer                        │
-│                       (main.c)                              │
-│         7-Step Optimized Processing Flow                    │
-└────────────────────────────────────────────────────────────┘
-                           │
-┌────────────────────────────────────────────────────────────┐
-│                  Core Processing Layer                      │
-├─────────────────┬─────────────────┬─────────────────┬──────┤
-│   Scanner       │    Archive      │    Upload       │ Rate │
-│  (Discovery)    │ (Compression)   │  (TLS Upload)   │Limit │
-└─────────────────┴─────────────────┴─────────────────┴──────┘
-                           │
-┌────────────────────────────────────────────────────────────┐
-│                Infrastructure Layer                         │
-├──────────────────┬──────────────────┬─────────────────────┤
-│   Config Mgr     │    Platform      │   Prerequisites     │
-│ (Multi-source)   │  (Device detect) │ (Network/Time)      │
-└──────────────────┴──────────────────┴─────────────────────┘
-                           │
-┌────────────────────────────────────────────────────────────┐
-│                   Utility Layer                             │
-├─────────┬──────────┬────────────┬──────────┬──────────────┤
-│ Logger  │  Lock    │  File      │ Network  │   System     │
-│         │  Manager │  Utils     │  Utils   │   Utils      │
-└─────────┴──────────┴────────────┴──────────┴──────────────┘
-                           │
-┌────────────────────────────────────────────────────────────┐
-│                    System APIs                              │
-│   (ioctl, stat, /proc, libcurl, libcrypto)                 │
-└────────────────────────────────────────────────────────────┘
+```bash
+./cov_build.sh
 ```
 
-### Module Organization
+Build with L2 test mode:
 
-```
-c_sourcecode/
-├── common/                    # Shared definitions
-│   ├── types.h                # Data structures & enums
-│   ├── constants.h            # System constants & paths
-│   └── errors.h               # Error codes & macros
-│
-├── include/                   # Public API headers
-│   ├── file_utils.h           # SHA1, file operations
-│   ├── network_utils.h        # MAC/IP retrieval
-│   ├── systemutils.h          # Uptime, model, process
-│   ├── ratelimit.h            # Rate limiting API
-│   └── upload.h               # Upload API
-│
-└── src/                       # Implementation
-    ├── main.c                 # Entry point (379 lines)
-    │
-    ├── init/                  # System initialization
-    │   ├── system_init.c      # Consolidated init
-    │   └── system_init.h      
-    │
-    ├── config/                # Configuration management
-    │   ├── config_manager.c   # Multi-source config (260 lines)
-    │   └── config_manager.h   
-    │
-    ├── platform/              # Platform abstraction
-    │   ├── platform.c         # Device type detection (126 lines)
-    │   └── platform.h         
-    │
-    ├── scanner/               # Dump file discovery
-    │   ├── scanner.c          # Multi-format scanning (135 lines)
-    │   └── scanner.h          
-    │
-    ├── archive/               # Compression & archiving
-    │   ├── archive.c          # Smart compression (170 lines)
-    │   └── archive_crash.h    
-    │
-    ├── upload/                # Network upload
-    │   └── upload.c           # TLS 1.2 upload (185 lines)
-    │
-    ├── ratelimit/             # Rate limiting
-    │   └── ratelimit.c        # Unified limiter (145 lines)
-    │
-    ├── rfcInterface/          # RFC configuration
-    │   ├── rfcinterface.c     
-    │   └── rfcinterface.h     
-    │
-    ├── t2Interface/           # Telemetry integration
-    │   ├── telemetryinterface.c
-    │   └── telemetryinterface.h
-    │
-    └── utils/                 # Utility functions
-        ├── logger.c           # RDK Logger wrapper
-        ├── lock_manager.c     # File-based locking
-        ├── file_utils.c       # SHA1 calculation (146 lines)
-        ├── network_utils.c    # MAC address (180 lines)
-        ├── system_utils.c     # System info (217 lines)
-        ├── prerequisites.c    # Network/time checks
-        └── cleanup_batch.c    # Batch cleanup
+```bash
+./cov_build.sh --l2-test
 ```
 
-## Main Processing Flow
+Notes:
 
-### 7-Step Optimized Flow
+- `cov_build.sh` builds and installs the binary under `/usr/local/bin/crashupload`
+- `--l2-test` adds `-DL2_TEST` so uptime is read from `/opt/uptime` for deterministic tests
 
-The main application implements a streamlined 7-step process:
+## CLI contract used in code
 
-```c
-int main(int argc, char *argv[]) {
-    // Step 1: Consolidated Initialization
-    //   - Parse command line arguments
-    //   - Initialize configuration (config_init)
-    //   - Initialize platform detection (platform_init)
-    //   - Setup logger, telemetry
-    
-    // Step 2: Acquire Process Lock
-    //   - Prevent concurrent execution
-    //   - Type-specific lock files (coredump vs minidump)
-    
-    // Step 3: Check Prerequisites
-    //   - Network connectivity validation
-    //   - Time synchronization check
-    
-    // Step 4: Privacy & Opt-out Check
-    //   - RFC telemetry opt-out status
-    //   - Privacy mode validation
-    
-    // Step 5: Process Dumps
-    //   - Scan for dump files
-    //   - Archive/compress dumps
-    //   - Upload with type-aware retry
-    //   - Apply rate limiting
-    
-    // Step 6: Batch Cleanup
-    //   - Remove uploaded dumps
-    //   - Clean temporary files
-    
-    // Step 7: Shutdown & Cleanup
-    //   - Release lock
-    //   - Uninitialize telemetry
-    //   - Close logger
-}
+Current argument pattern in C path is positional:
+
+```bash
+crashupload <arg1> <dump_type> [secure] [wait_for_lock]
 ```
 
-### Detailed Flow Diagram
+- `<dump_type>`: `0` for minidump, `1` for coredump
+- `secure`: optional, switches paths to `/opt/secure/*`
+- `wait_for_lock`: optional, lock mode wait instead of immediate exit
 
-```
-┌─────────────────────┐
-│   Start Process     │
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  Parse Arguments    │  ◄── argc: dump path, type (minidump=0 / coredump=1)
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  Initialize Logger  │  ◄── RDK Logger (fallback on failure)
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  Load Configuration │  ◄── Multi-source: device.properties, include.properties
-│  & Detect Platform  │       Device type: broadband, video, extender, mediaclient
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  Acquire Lock File  │  ◄── /tmp/.coredump_upload.lock OR
-│                     │       /tmp/.minidump_upload.lock
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐     NO
-│  Check Network &    │────────────► Wait / Retry
-│  Time Prerequisites │             (configurable timeout)
-└──────────┬──────────┘
-           │ YES
-           ▼
-┌─────────────────────┐     YES
-│ Privacy Opt-out or  │────────────► Exit (skip upload)
-│  Privacy Mode?      │
-└──────────┬──────────┘
-           │ NO
-           ▼
-┌─────────────────────┐
-│  Scan for Dumps     │  ◄── Patterns: *.dmp, *.core, core.*
-│   (by timestamp)    │       Sort: oldest first
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  Rate Limit Check   │  ◄── 10 uploads / 10 minutes
-│                     │       Crash loop detection
-└──────────┬──────────┘
-           │ ALLOWED
-           ▼
-    ┌──────────────┐
-    │ For Each     │
-    │ Dump File    │◄─────┐
-    └──────┬───────┘      │
-           │              │
-           ▼              │
-┌─────────────────────┐  │
-│  Gather Metadata    │  │  ◄── Process name, timestamp, uptime
-│  (MAC, IP, Model)   │  │       SHA1 checksum, device info
-└──────────┬──────────┘  │
-           │              │
-           ▼              │
-┌─────────────────────┐  │
-│  Compress to .tar.gz│  │  ◄── Smart compression:
-│  (with log files)   │  │       Try direct → fallback to /tmp
-└──────────┬──────────┘  │
-           │              │
-           ▼              │
-┌─────────────────────┐  │
-│  Upload via HTTPS   │  │  ◄── TLS 1.2, OCSP stapling
-│  (Type-aware retry) │  │       Minidump: 5 retries, 3s delay
-└──────────┬──────────┘  │       Coredump: 3 retries, 10s delay
-           │              │
-           ▼              │
-┌─────────────────────┐  │
-│  Success?           │  │
-└──────────┬──────────┘  │
-           │ YES          │
-           ▼              │
-┌─────────────────────┐  │
-│  Update Rate Limit  │  │
-│  Send T2 Event      │  │
-│  Cleanup Files      │  │
-└──────────┬──────────┘  │
-           │              │
-           ▼              │
-┌─────────────────────┐  │
-│  More Dumps?        │──┘
-└──────────┬──────────┘
-           │ NO
-           ▼
-┌─────────────────────┐
-│  Release Lock       │
-│  Cleanup & Exit     │
-└─────────────────────┘
-```
+## Key implementation areas
 
-## Core Modules
+- `src/main.c`: high-level orchestration
+- `src/config/config_manager.c`: config load, dump mode, lock mode selection
+- `src/utils/lock_manager.h`: lock files
+  - `/tmp/.uploadMinidumps`
+  - `/tmp/.uploadCoredumps`
+- `src/scanner/`, `src/archive/`, `src/upload/`, `src/ratelimit/`: processing pipeline
 
-### 1. Scanner Module (`scanner.c`)
+## Runtime caveat
 
-**Purpose**: Discover and prioritize crash dump files
+Even with C binary available, top-level runtime dispatch in `uploadDumps.sh` currently routes:
 
-**Key Features**:
-- Multi-format detection: `.dmp`, `.core`, `core.*`
-- Timestamp-based sorting (oldest first)
-- Configurable scan directories
-- Efficient single-pass directory scanning
+- `mediaclient`: binary-first behavior
+- `broadband`/`extender`: legacy script path
 
-**API**:
-```c
-typedef struct {
-    char path[MAX_PATH];
-    time_t timestamp;
-    size_t size;
-    dump_type_t type;  // MINIDUMP or COREDUMP
-} dump_file_t;
+See [[Crashupload - Script Method]] for details.
 
-int scanner_find_dumps(const char *directory, 
-                       dump_file_t **dumps, 
-                       int *count);
-```
+## Test references
 
-**Algorithm**:
-1. Open directory specified by device type
-2. Read all entries, filtering by extension
-3. Extract timestamps from filenames
-4. Sort by timestamp (ascending)
-5. Return sorted array
-
-### 2. Archive Module (`archive.c`)
-
-**Purpose**: Compress dump files with associated logs
-
-**Key Features**:
-- Smart compression strategy (direct → /tmp fallback)
-- Breakpad logmapper integration
-- Includes relevant log snippets
-- Temporary file cleanup
-- tar.gz format with optimal compression
-
-**API**:
-```c
-typedef struct {
-    char archive_path[MAX_PATH];
-    char dump_name[256];
-    size_t compressed_size;
-    char **log_files;
-    int log_count;
-} archive_info_t;
-
-int archive_create(const char *dump_path,
-                   archive_info_t **archive_info);
-```
-
-**Compression Strategy**:
-```
-┌─────────────────────────────────┐
-│ Try compress in original dir    │
-└────────┬────────────────────────┘
-         │
-         ▼
-    ┌────────┐
-    │Success?│───YES──► Use archive
-    └────┬───┘
-         │ NO (permission/space)
-         ▼
-┌─────────────────────────────────┐
-│ Fallback: compress in /tmp      │
-└────────┬────────────────────────┘
-         │
-         ▼
-    ┌────────┐
-    │Success?│───YES──► Use /tmp archive
-    └────┬───┘
-         │ NO
-         ▼
-    ┌─────────┐
-    │  FAIL   │
-    └─────────┘
-```
-
-### 3. Upload Module (`upload.c`)
-
-**Purpose**: Securely upload archives to remote servers
-
-**Key Features**:
-- TLS 1.2 enforcement
-- OCSP stapling for certificate validation
-- Type-aware retry logic
-- Progress callbacks
-- Connection timeout management
-- mTLS support (optional)
-
-**API**:
-```c
-typedef struct {
-    char url[512];
-    char *data;
-    size_t data_size;
-    dump_type_t type;
-    int max_retries;
-    int retry_delay_sec;
-    bool use_mtls;
-} upload_config_t;
-
-int upload_file(const upload_config_t *config);
-```
-
-**Type-Aware Retry Logic**:
-
-| Dump Type | Max Retries | Retry Delay | Timeout | Rationale |
-|-----------|-------------|-------------|---------|-----------|
-| **Minidump** | 5 | 3 seconds | 45s | Smaller files, network may be flaky |
+- L1 unit tests: `./run_ut.sh`
+- L2 functional tests: `./run_l2.sh` (after `./cov_build.sh --l2-test`)
+- Detailed L2 TC mapping: `L2_TESTS.md`
 | **Coredump** | 3 | 10 seconds | 480s | Larger files, need stable connection |
 
 **TLS Configuration**:

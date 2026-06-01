@@ -1,401 +1,99 @@
 # Troubleshooting
 
-This comprehensive guide helps diagnose and resolve common issues with crashupload. Use the quick navigation below to jump to specific problems.
+This page focuses on practical checks that match current repo behavior.
 
-## Quick Index
+## 1) Nothing uploads
 
-**Common Issues:**
-- [Uploads Not Working](#uploads-not-working)
-- [Rate Limiting Problems](#rate-limiting-problems)
-- [Lock File Issues](#lock-file-issues)
-- [Build Failures](#build-failures)
-- [Test Failures](#test-failures)
+Check dump presence:
 
-**By Component:**
-- [Network Issues](#network-issues)
-- [Archive/Compression Issues](#archivecompression-issues)
-- [Configuration Problems](#configuration-problems)
-- [Performance Issues](#performance-issues)
-
-**Tools:**
-- [Diagnostic Commands](#diagnostic-commands)
-- [Log Analysis](#log-analysis)
-- [Debug Mode](#debug-mode)
-
----
-
-## Uploads Not Working
-
-### Symptom: Dumps not being uploaded
-
-**Check list**:
-
-1. **Verify dumps exist**:
 ```bash
-# For broadband/extender
-ls -lh /minidumps/*.dmp
-
-# For video devices
-ls -lh /opt/minidumps/*.dmp
-ls -lh /var/lib/systemd/coredump/core.*
+ls -lh /minidumps/*.dmp 2>/dev/null
+ls -lh /opt/minidumps/*.dmp 2>/dev/null
+ls -lh /var/lib/systemd/coredump/* 2>/dev/null
 ```
 
-2. **Check service status**:
+Check services:
+
 ```bash
-# Systemd services
 systemctl status coredump-upload.service
 systemctl status minidump-on-bootup-upload.service
-
-# Check if running
-ps aux | grep -E 'crashupload|uploadDumps'
+systemctl status minidump-on-bootup-upload.timer
 ```
 
-3. **Verify network connectivity**:
+Check recent logs:
+
 ```bash
-# Ping upload server (extract from config)
-UPLOAD_SERVER=$(grep POTOMAC_SVR /etc/device.properties | cut -d= -f2 | sed 's|https\?://||' | cut -d/ -f1)
-ping -c 3 "$UPLOAD_SERVER"
-
-# Test DNS resolution
-nslookup "$UPLOAD_SERVER"
-
-# Test HTTPS connection
-curl -I "https://$UPLOAD_SERVER"
+journalctl -u coredump-upload.service -n 100 --no-pager
+journalctl -u minidump-on-bootup-upload.service -n 100 --no-pager
+tail -n 100 /opt/logs/core_log.txt 2>/dev/null
+tail -n 100 /rdklogs/logs/core_log.txt 2>/dev/null
 ```
 
-4. **Check logs**:
+## 2) Locked instance errors
+
+Current C-path lock files:
+
+- `/tmp/.uploadMinidumps`
+- `/tmp/.uploadCoredumps`
+
+Check and clear stale locks (carefully):
+
 ```bash
-# Main log file
-tail -100 /var/log/core_log.txt  # or /rdklogs/logs/core_log.txt
+ls -l /tmp/.uploadMinidumps /tmp/.uploadCoredumps 2>/dev/null
+ps -ef | grep -E 'crashupload|uploadDumps|runDumpUpload' | grep -v grep
 
-# Systemd journal
-journalctl -u coredump-upload.service -n 50
-journalctl -u minidump-on-bootup-upload.service -n 50
-
-# Look for errors
-grep -i error /var/log/core_log.txt | tail -20
+# remove only if no active uploader process exists
+rm -f /tmp/.uploadMinidumps /tmp/.uploadCoredumps
 ```
 
-### Symptom: "Permission denied" errors
+If repeated lock contention is expected, run with `wait_for_lock` arg 4.
 
-**Cause**: Insufficient permissions on dump directories or lock files
+## 3) Build problems
 
-**Solution**:
+Preferred build entrypoint from repo root:
+
 ```bash
-# Fix dump directory permissions
-chmod 755 /minidumps /opt/minidumps /var/lib/systemd/coredump
-chown root:root /minidumps /opt/minidumps
-
-# Fix lock file permissions
-chmod 666 /tmp/.minidump_upload.lock
-chmod 666 /tmp/.coredump_upload.lock
-
-# Fix log file permissions
-chmod 666 /var/log/core_log.txt
+./cov_build.sh
 ```
 
-### Symptom: "Telemetry opt-out enabled, skipping upload"
+If build setup is stale:
 
-**Cause**: User has opted out of telemetry via RFC
-
-**Check**:
 ```bash
-# Check opt-out status
-tr181Set Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.TelemetryOptOut.Enable
-
-# Check if feature is enabled
-grep -r "TelemetryOptOut" /opt/
+./cov_build.sh --clean
+./cov_build.sh
 ```
 
-**Solution**:
-- This is expected behavior if user opted out
-- To override for testing: `export TELEMETRY_OPTOUT=0`
-- For production, respect user preference
+## 4) Unit or L2 test failures
 
-### Symptom: Upload returns HTTP error codes
+Run unit tests:
 
-| HTTP Code | Meaning | Solution |
-|-----------|---------|----------|
-| **400** | Bad Request | Check dump file format, verify metadata |
-| **401** | Unauthorized | Verify mTLS certificates if enabled |
-| **403** | Forbidden | Check server-side IP whitelist/firewall |
-| **413** | Payload Too Large | Dump exceeds server limit, check archivecompression |
-| **500** | Server Error | Server-side issue, retry later |
-| **503** | Service Unavailable | Server down/overloaded, retry with backoff |
-
-**Debug**:
 ```bash
-# Test upload manually with verbose output
-export CURL_VERBOSE=1
-export DEBUG=1
-/lib/rdk/uploadDumps.sh /opt/minidumps/test.dmp 0
-
-# Check HTTP response code
-cat /tmp/httpcode
+./run_ut.sh
 ```
 
----
+Run L2 tests:
 
-## Rate Limiting Problems
-
-### Symptom: "Rate limit exceeded" message
-
-**Cause**: More than 10 uploads in 10 minutes
-
-**Check current state**:
 ```bash
-# View rate limit history
-cat /tmp/.upload_ratelimit
-
-# Count uploads in last 10 minutes
-CURRENT=$(date +%s)
-CUTOFF=$((CURRENT - 600))
-awk -v cutoff="$CUTOFF" '$1 > cutoff' /tmp/.upload_ratelimit | wc -l
+./cov_build.sh --l2-test
+./run_l2.sh
 ```
 
-**Solutions**:
+Artifacts:
 
-1. **Wait for window to expire**:
+- Unit test report directory: `/tmp/Gtest_Report`
+- L2 report directory: `/tmp/l2_test_report`
+
+## 5) Routing confusion (binary vs script)
+
+If behavior does not match expected C-path logic, verify `DEVICE_TYPE` and dispatch rules in `uploadDumps.sh`:
+
+- `mediaclient`: binary-first
+- `broadband` and `extender`: legacy script path
+
+Also check for force-legacy marker:
+
 ```bash
-# Find oldest upload in window
-OLDEST=$(head -1 /tmp/.upload_ratelimit)
-EXPIRES=$((OLDEST + 600))
-NOW=$(date +%s)
-WAIT=$((EXPIRES - NOW))
-echo "Rate limit expires in $WAIT seconds"
-```
-
-2. **Clear rate limit** (testing only):
-```bash
-rm /tmp/.upload_ratelimit
-```
-
-3. **Increase limit** (configuration):
-```bash
-# Add to /opt/coredump.properties (non-prod)
-MAX_UPLOADS=20
-RATE_WINDOW=600
-```
-
-4. **Bypass for recovery**:
-```bash
-export NO_RATELIMIT=1
-/lib/rdk/uploadDumps.sh /opt/minidumps/critical.dmp 0
-```
-
-### Symptom: Crash loop detected
-
-**Cause**: Same process crashing repeatedly (5+ times in 5 minutes)
-
-**Check**:
-```bash
-# View recent crashes
-tail -50 /var/log/core_log.txt | grep "Crash loop"
-
-# Identify looping process
-awk '{print $NF}' /tmp/.upload_ratelimit | sort | uniq -c | sort -rn
-```
-
-**Solutions**:
-1. Fix the crashing application
-2. Temporarily disable rate limiting for debugging
-3. Check for infinite restart loops in systemd
-
----
-
-## Lock File Issues
-
-### Symptom: "Script is already working. Lock file exists"
-
-**Cause**: Previous instance didn't clean up, or still running
-
-**Diagnose**:
-```bash
-# Check if process is actually running
-LOCK_FILE="/tmp/.minidump_upload.lock"  # or .coredump_upload.lock
-if [ -f "$LOCK_FILE" ]; then
-    PID=$(cat "$LOCK_FILE")
-    echo "Lock file contains PID: $PID"
-    
-    if ps -p $PID > /dev/null 2>&1; then
-        echo "Process $PID is running"
-        ps -p $PID -o cmd=
-    else
-        echo "Process $PID is NOT running (stale lock)"
-    fi
-fi
-```
-
-**Solutions**:
-
-1. **If process is running** - wait or kill:
-```bash
-# Wait for completion
-while [ -f /tmp/.minidump_upload.lock ]; do
-    sleep 2
-    echo "Waiting for upload to complete..."
-done
-
-# Or kill if hung
-PID=$(cat /tmp/.minidump_upload.lock)
-kill $PID
-sleep 2
-kill -9 $PID  # Force kill if needed
-```
-
-2. **If stale lock** - remove:
-```bash
-rm -f /tmp/.minidump_upload.lock
-rm -f /tmp/.coredump_upload.lock
-```
-
-3. **Prevent future stale locks**:
-```bash
-# Add trap to cleanup on exit
-trap 'rm -f /tmp/.minidump_upload.lock' EXIT INT TERM
-```
-
-### Symptom: Lock created but never removed
-
-**Cause**: Script crashed before cleanup
-
-**Check**:
-```bash
-# Find crashed instances
-journalctl | grep -A5 "crashupload.*killed"
-journalctl | grep -A5 "uploadDumps.*terminated"
-
-# Check for signals
-dmesg | grep -i "killed process"
-```
-
-**Solution**: Ensure SIGTERM handler is working:
-```bash
-# Script should have:
-trap 'remove_lock "$LOCK_FILE"' EXIT INT TERM SIGTERM
-```
-
----
-
-## Build Failures
-
-### Symptom: "configure: error: libcurl not found"
-
-**Cause**: Missing development dependencies
-
-**Solution**:
-```bash
-# Debian/Ubuntu
-sudo apt-get update
-sudo apt-get install -y \
-    build-essential \
-    autoconf \
-    automake \
-    libtool \
-    libcurl4-openssl-dev \
-    libssl-dev \
-    pkg-config
-
-# Yocto/RDK build
-bitbake -c populate_sdk rdk-generic-image
-```
-
-### Symptom: Compilation errors in C code
-
-**Common errors and fixes**:
-
-| Error | Cause | Fix |
-|-------|-------|-----|
-| `undefined reference to 'curl_easy_init'` | Missing -lcurl | Add to LDFLAGS in Makefile.am |
-| `error: 'CURLOPT_SSLVERSION' undeclared` | Old libcurl | Update libcurl >= 7.58.0 |
-| `warning: implicit declaration of function` | Missing header | Add #include |
-| `error: 'for' loop initial declarations` | Old C standard | Use gcc with -std=c99 |
-
-**Debug**:
-```bash
-# Verbose compilation
-make V=1
-
-# Check compiler version
-gcc --version
-
-# Check library versions
-pkg-config --modversion libcurl
-pkg-config --modversion openssl
-```
-
-### Symptom: Autotools errors
-
-**Solutions**:
-```bash
-# Regenerate autotools files
-cd c_sourcecode
-autoreconf --install --force
-
-# Clean and reconfigure
-make distclean
-./configure
-make
-```
-
----
-
-## Test Failures
-
-### Symptom: Unit tests fail
-
-**Diagnose**:
-```bash
-cd unittest
-
-# Run tests with verbose output
-make check VERBOSE=1
-
-# Run specific test
-./network_utils_gtest --gtest_filter="*GetMACAddress*"
-
-# Check test logs
-cat test-suite.log
-```
-
-**Common test failures**:
-
-1. **Mock failures**:
-```
-Expected: mock_curl.easy_perform() called 3 times
-  Actual: called 2 times
-```
-**Fix**: Update test expectations or implementation
-
-2. **Assertion failures**:
-```
-Expected: result == 0
-  Actual: -1
-```
-**Fix**: Check error paths in implementation
-
-3. **Memory leaks**:
-```
-LEAK SUMMARY:
-   definitely lost: 64 bytes in 1 blocks
-```
-**Fix**: Free allocated memory
-
-**Run with valgrind**:
-```bash
-valgrind --leak-check=full ./network_utils_gtest
-```
-
-### Symptom: Functional tests fail
-
-**Check**:
-```bash
-# View L2 test logs
-cat /tmp/l2_test_report/report.html
-
-# Run specific scenario
-cd test/functional-tests
-python3 -m pytest tests/test_basic_upload.py -v -s
+ls -l /tmp/.legacy_crashuploader
 ```
 
 **Common issues**:
