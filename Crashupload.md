@@ -4,25 +4,32 @@ Crashupload is the crash dump upload component for RDK devices.
 
 ## Scope
 
-It is responsible for:
+Crashupload is responsible for:
 
-- Detecting crash dumps (`.dmp`, coredump variants)
+- Detecting dumps (`.dmp`, coredump variants)
 - Preparing archives and metadata
-- Uploading to configured crash endpoints
+- Uploading to configured endpoints
 - Applying lock and rate-limit controls
 
-## Two implementation paths
+## Implementation paths
 
-1. Shell path (`uploadDumps.sh`, `runDumpUpload.sh`)
-2. C path (`c_sourcecode/` -> binary `crashupload`)
+- Script path: `uploadDumps.sh`, `runDumpUpload.sh`
+- C path: `c_sourcecode/` (binary: `crashupload`)
 
-Current device routing is documented in [[Home]].
+## Runtime routing summary
 
-## Useful links
+Current behavior in `uploadDumps.sh`:
 
-- [[Home]]
-- [[Crashupload - Compiled Code]]
-- [[Crashupload - Script Method]]
-- [[Configuration Guide]]
-- [[Troubleshooting]]
-- [[Workflows & Actions]]
+- `mediaclient`: binary-first, then fallback to legacy
+- `broadband`: legacy script path
+- `extender`: legacy script path
+- unknown: legacy script path
+
+## Navigation
+
+- [Home](Home)
+- [Crashupload - Compiled Code](Crashupload-Compiled-Code)
+- [Crashupload - Script Method](Crashupload-Script-Method)
+- [Configuration Guide](Configuration-Guide)
+- [Troubleshooting](Troubleshooting)
+- [Workflows & Actions](Workflows-and-Actions)

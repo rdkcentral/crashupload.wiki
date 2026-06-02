@@ -2,22 +2,22 @@
 
 Crashupload handles crash dump discovery, packaging, and upload on RDK platforms.
 
-## What is in this repo today
+## What is in this repo
 
 - Legacy shell path: `uploadDumps.sh` -> `runDumpUpload.sh`
-- C implementation path: `c_sourcecode/` (binary `crashupload`)
-- Unit tests: `unittest/`
-- Functional tests: `test/functional-tests/`
+- C implementation path: `c_sourcecode/` (binary: `crashupload`)
+- Unit tests: `unittest/` (`run_ut.sh`)
+- Functional tests: `test/functional-tests/` (`run_l2.sh`)
 - OpenSpec and migration docs: `openspec/`, `docs/migration/`
 
-## Runtime behavior (important)
+## Runtime behavior
 
-Current routing in `uploadDumps.sh` is device-type dependent:
+Current dispatch in `uploadDumps.sh` is device-type dependent:
 
-- `mediaclient`: prefers `/usr/bin/crashupload`, can force legacy with `/tmp/.legacy_crashuploader`
-- `broadband`: uses legacy `runDumpUpload.sh`
-- `extender`: uses legacy `runDumpUpload.sh`
-- unknown type: falls back to legacy path
+- `mediaclient`: tries `/usr/bin/crashupload` first, falls back to legacy; can be forced to legacy by `/tmp/.legacy_crashuploader`
+- `broadband`: legacy path (`runDumpUpload.sh`)
+- `extender`: legacy path (`runDumpUpload.sh`)
+- unknown type: legacy path
 
 ## Quick commands
 
@@ -42,19 +42,19 @@ Build for L2 and run functional tests:
 
 ## Documentation map
 
-- [[Crashupload]]: high-level project summary
-- [[Crashupload - Compiled Code]]: C path build, flow, and caveats
-- [[Crashupload - Script Method]]: legacy script behavior and arguments
-- [[Configuration Guide]]: paths, flags, and config sources
-- [[Troubleshooting]]: practical diagnostics
-- [[Workflows & Actions]]: GitHub Actions CI details
+- [Crashupload](Crashupload)
+- [Crashupload - Compiled Code](Crashupload-Compiled-Code)
+- [Crashupload - Script Method](Crashupload-Script-Method)
+- [Configuration Guide](Configuration-Guide)
+- [Troubleshooting](Troubleshooting)
+- [Workflows & Actions](Workflows-and-Actions)
 
 ## Current release line
 
-As of `CHANGELOG.md`, latest listed version is `2.1.2`.
+As listed in `CHANGELOG.md`, latest version is `2.1.2`.
 
 ## External links
 
-- Repo: https://github.com/rdkcentral/crashupload
-- Changelog: https://github.com/rdkcentral/crashupload/blob/develop/CHANGELOG.md
-- Contributing: https://github.com/rdkcentral/crashupload/blob/develop/CONTRIBUTING.md
+- Repo: <https://github.com/rdkcentral/crashupload>
+- Changelog: <https://github.com/rdkcentral/crashupload/blob/develop/CHANGELOG.md>
+- Contributing: <https://github.com/rdkcentral/crashupload/blob/develop/CONTRIBUTING.md>
