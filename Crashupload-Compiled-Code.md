@@ -42,6 +42,15 @@ crashupload <arg1> <dump_type> [secure] [wait_for_lock]
 - `c_sourcecode/src/upload/`: upload pipeline
 - `c_sourcecode/src/ratelimit/`: rate limiting
 
+### Rate-limit behavior notes
+
+- Global cooldown gate: `/tmp/.deny_dump_uploads_till`
+	- Checked first by `ratelimit_check_unified()`.
+	- If active, upload processing is blocked for both minidump and coredump runs.
+- Minidump counter gate: `/tmp/.minidump_upload_timestamps`
+	- Checked only for minidump mode.
+	- Used to trigger the global cooldown when threshold conditions are met.
+
 ## Runtime caveat
 
 Even when C binary exists, `uploadDumps.sh` currently routes:
@@ -55,7 +64,7 @@ See [Crashupload - Script Method](Crashupload-Script-Method) for legacy behavior
 
 - L1 unit tests: `./run_ut.sh`
 - L2 functional tests: `./run_l2.sh` (after `./cov_build.sh --l2-test`)
-- L2 mapping details: `L2_TESTS.md`
+- L2 mapping details: `test/L2_TESTS.md`
 
 ## Navigation
 

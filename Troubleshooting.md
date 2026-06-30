@@ -80,6 +80,24 @@ Check force-legacy marker:
 ls -l /tmp/.legacy_crashuploader
 ```
 
+## 6) Rate-limit and cooldown diagnostics
+
+Inspect rate-limit state files:
+
+```bash
+ls -l /tmp/.deny_dump_uploads_till /tmp/.minidump_upload_timestamps 2>/dev/null
+cat /tmp/.deny_dump_uploads_till 2>/dev/null
+tail -n 20 /tmp/.minidump_upload_timestamps 2>/dev/null
+date +%s
+```
+
+Interpretation:
+
+- `/tmp/.deny_dump_uploads_till` is a global cooldown timestamp.
+	- If current epoch is less than the file value, both minidump and coredump runs are blocked.
+- `/tmp/.minidump_upload_timestamps` is the minidump-only rolling counter source.
+	- It does not apply to coredump directly, but can trigger global cooldown creation.
+
 ## Navigation
 
 - [Home](Home)
